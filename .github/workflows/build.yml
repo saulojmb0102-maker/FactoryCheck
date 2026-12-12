@@ -1,0 +1,28 @@
+name: Build IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+      - name: Generar proyecto
+        run: xcodegen generate
+      - name: Compilar (sin firma)
+        run: |
+          xcodebuild -project FactoryCheck.xcodeproj -scheme FactoryCheck \
+            -sdk iphoneos -configuration Release -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Empaquetar IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/FactoryCheck.app Payload/
+          zip -qr FactoryCheck.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FactoryCheck-ipa
+          path: FactoryCheck.ipa
