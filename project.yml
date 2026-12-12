@@ -14,6 +14,8 @@ targets:
           - "project.yml"
           - "Info.plist"
           - ".github/**"
+          - ".git/**"
+          - "**/.DS_Store"
     info:
       path: Info.plist
       properties:

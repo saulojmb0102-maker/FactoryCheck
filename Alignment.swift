@@ -1,3 +1,4 @@
+import Foundation
 import simd
 
 /// Transformación plano (DXF, Y hacia arriba) -> mundo ARKit (plano XZ, Y vertical).

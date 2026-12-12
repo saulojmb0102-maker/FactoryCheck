@@ -126,16 +126,21 @@ struct PlanMapView: View {
                 }
             }
             .gesture(SpatialTapGesture().onEnded { t in
-                let near = vm.findings.min { a, b in
-                    hypot(tf.map(SIMD2(a.planX, a.planY)).x - t.location.x, tf.map(SIMD2(a.planX, a.planY)).y - t.location.y) <
-                    hypot(tf.map(SIMD2(b.planX, b.planY)).x - t.location.x, tf.map(SIMD2(b.planX, b.planY)).y - t.location.y)
-                }
-                if let f = near {
-                    let c = tf.map(SIMD2(f.planX, f.planY))
-                    if hypot(c.x - t.location.x, c.y - t.location.y) < 24 { onSelect(f) }
-                }
+                selectNearest(to: t.location, tf: tf)
             })
         }
+    }
+    private func selectNearest(to loc: CGPoint, tf: MapTransform) {
+        var best: Finding?
+        var bestD: CGFloat = 24
+        for f in vm.findings {
+            let c = tf.map(SIMD2<Float>(f.planX, f.planY))
+            let dx: CGFloat = c.x - loc.x
+            let dy: CGFloat = c.y - loc.y
+            let d: CGFloat = (dx * dx + dy * dy).squareRoot()
+            if d < bestD { bestD = d; best = f }
+        }
+        if let f = best { onSelect(f) }
     }
 }
 

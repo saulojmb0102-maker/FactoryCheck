@@ -85,9 +85,15 @@ enum DXFParser {
 
     private static func arc(_ cx: Float, _ cy: Float, _ r: Float,
                             _ a0: Float, _ a1: Float, _ n: Int) -> [SIMD2<Float>] {
-        (0...n).map { k in
-            let a = (a0 + (a1 - a0) * Float(k) / Float(n)) * .pi / 180
-            return SIMD2(cx + r * cos(a), cy + r * sin(a))
+        var pts: [SIMD2<Float>] = []
+        for k in 0...n {
+            let t: Float = Float(k) / Float(n)
+            let deg: Float = a0 + (a1 - a0) * t
+            let a: Float = deg * Float.pi / 180
+            let x: Float = cx + r * cos(a)
+            let y: Float = cy + r * sin(a)
+            pts.append(SIMD2<Float>(x, y))
         }
+        return pts
     }
 }

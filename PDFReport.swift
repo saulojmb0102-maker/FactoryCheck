@@ -27,9 +27,11 @@ struct MapTransform {
 enum PlanStyle {
     static func color(_ layer: String) -> UIColor {
         let L = layer.uppercased()
-        if ["EVAC", "SALIDA", "EXIT", "RUTA"].contains(where: L.contains) { return .systemGreen }
-        if ["EXTINT", "PCI", "FIRE"].contains(where: L.contains) { return .systemRed }
-        return .gray
+        let evac = ["EVAC", "SALIDA", "EXIT", "RUTA"]
+        let fire = ["EXTINT", "PCI", "FIRE"]
+        for k in evac where L.contains(k) { return UIColor.systemGreen }
+        for k in fire where L.contains(k) { return UIColor.systemRed }
+        return UIColor.gray
     }
 }
 

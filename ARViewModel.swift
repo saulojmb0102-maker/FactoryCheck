@@ -2,6 +2,7 @@ import SwiftUI
 import ARKit
 import RealityKit
 import Vision
+import simd
 
 final class ARViewModel: NSObject, ObservableObject, ARSessionDelegate {
     // Plano
