@@ -14,6 +14,9 @@ final class ARViewModel: NSObject, ObservableObject, ARSessionDelegate {
     @Published var heading = SIMD2<Float>(0, 1)
     @Published var seenQR: [String: SIMD2<Float>] = [:]
     @Published var status = "Importa el DXF y escanea 2 códigos QR"
+    // Calibración sin QR
+    @Published var calibMode = false
+    @Published var calibPlanPoint: SIMD2<Float>?
     // Hallazgos
     @Published var findings: [Finding] = []
     @Published var pending: Finding?
@@ -26,6 +29,7 @@ final class ARViewModel: NSObject, ObservableObject, ARSessionDelegate {
     private var pendingWorld = SIMD3<Float>(0, 0, 0)
     private var floorY: Float?
     private var frameCount = 0
+    private var manualPoints: [SIMD2<Float>] = []
     private var detecting = false
     private let queue = DispatchQueue(label: "qr.detect")
 
@@ -56,9 +60,16 @@ final class ARViewModel: NSObject, ObservableObject, ARSessionDelegate {
 
     private func loadPlan(_ data: Data) {
         let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+        if text.hasPrefix("AutoCAD Binary DXF") {
+            DispatchQueue.main.async { self.status = "DXF binario: guárdalo como DXF ASCII" }
+            return
+        }
         let ents = DXFParser.parse(text)
         let pts = ents.flatMap { $0.points }
-        guard let first = pts.first else { status = "DXF sin entidades soportadas (LINE, LWPOLYLINE, CIRCLE, ARC)"; return }
+        guard let first = pts.first else {
+            DispatchQueue.main.async { self.status = "DXF sin líneas ni polilíneas legibles (¿es un DWG renombrado?)" }
+            return
+        }
         var lo = first, hi = first
         for p in pts { lo = simd_min(lo, p); hi = simd_max(hi, p) }
         DispatchQueue.main.async {
@@ -130,16 +141,17 @@ final class ARViewModel: NSObject, ObservableObject, ARSessionDelegate {
         return (parts[0], SIMD2(x, y))
     }
 
-    private func register(id: String, plan p: SIMD2<Float>, world w: SIMD2<Float>) {
+    private func register(id: String, plan p: SIMD2<Float>, world w: SIMD2<Float>, window: Double = 30) {
         let now = Date().timeIntervalSince1970
         obs[id] = (w, p, now)
         seenQR[id] = p
         // Re-ajuste completo si hay otro QR visto hace < 30 s (misma deriva)
-        let recent = obs.filter { $0.key != id && now - $0.value.time < 30 }
+        let recent = obs.filter { $0.key != id && now - $0.value.time < window }
         if let other = recent.max(by: { simd_distance($0.value.world, w) < simd_distance($1.value.world, w) }),
            let a = PlanAlignment(plan: p, other.value.plan, world: w, other.value.world) {
             alignment = a
-            status = "Alineado con \(id) y \(other.key)"
+            let sc: String = String(format: "%.4f", a.scale)
+            status = "Alineado con \(id) y \(other.key) (1 unidad = \(sc) m)"
         } else if var a = alignment {
             // Un solo QR: corrige la deriva trasladando
             a.offset += w - a.toWorld(p)
@@ -148,6 +160,35 @@ final class ARViewModel: NSObject, ObservableObject, ARSessionDelegate {
         } else {
             status = "\(id) leído. Escanea un segundo QR (a >1.5 m)."
         }
+    }
+
+    // MARK: Calibración sin QR
+    func toggleCalib() {
+        calibMode.toggle()
+        calibPlanPoint = nil
+        if calibMode {
+            status = "Toca un punto del plano, apunta la cruz a ese mismo punto real y pulsa Fijar aquí"
+        } else {
+            status = "Calibración cerrada"
+        }
+    }
+
+    func fixCalibPoint() {
+        guard let p = calibPlanPoint, let v = arView else { return }
+        guard let hit = v.raycast(from: v.center, allowing: .estimatedPlane, alignment: .any).first else {
+            status = "Apunta la cruz a una superficie y reintenta"
+            return
+        }
+        let t = hit.worldTransform.columns.3
+        var idx = -1
+        for (k, q) in manualPoints.enumerated() where simd_distance(q, p) < 0.001 { idx = k }
+        if idx < 0 {
+            manualPoints.append(p)
+            idx = manualPoints.count - 1
+        }
+        register(id: "P\(idx + 1)", plan: p, world: SIMD2<Float>(t.x, t.z), window: 900)
+        calibPlanPoint = nil
+        if alignment != nil { calibMode = false }
     }
 
     // MARK: Marcado

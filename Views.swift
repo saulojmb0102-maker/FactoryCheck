@@ -28,6 +28,7 @@ struct ContentView: View {
     @State private var shareItems: [URL] = []
     @State private var showShare = false
     @State private var viewing: Finding?
+    @State private var showCoords = false
 
     var body: some View {
         ZStack {
@@ -60,12 +61,26 @@ struct ContentView: View {
                                 .padding(8)
                         }
                     }
-                    .frame(width: mapExpanded ? 720 : 300, height: mapExpanded ? 560 : 240)
+                    .frame(width: mapExpanded ? 600 : 300, height: mapExpanded ? 520 : 240)
                     .background(.ultraThinMaterial)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
 
                     Spacer()
                     VStack(spacing: 10) {
+                        Button {
+                            vm.toggleCalib()
+                            if vm.calibMode { mapExpanded = true }
+                        } label: {
+                            Text(vm.calibMode ? "Salir calibración" : "Calibrar sin QR").frame(width: 150)
+                        }
+                        .buttonStyle(.borderedProminent).tint(.purple)
+                        if vm.calibMode {
+                            Button { vm.fixCalibPoint() } label: { Text("Fijar aquí").frame(width: 150) }
+                                .buttonStyle(.borderedProminent).tint(.pink)
+                                .disabled(vm.calibPlanPoint == nil)
+                            Button { showCoords = true } label: { Text("Escribir X,Y").frame(width: 150) }
+                                .buttonStyle(.bordered)
+                        }
                         ForEach(FindingStatus.allCases, id: \.self) { s in
                             Button { vm.prepareMark(s) } label: { Text(s.label).frame(width: 130) }
                                 .buttonStyle(.borderedProminent).tint(s.color)
@@ -86,6 +101,7 @@ struct ContentView: View {
                          onSave: { vm.commit(note: $0) }, onCancel: { vm.cancelPending() })
         }
         .sheet(item: $viewing) { f in PhotoSheet(finding: f) }
+        .sheet(isPresented: $showCoords) { CoordSheet { vm.calibPlanPoint = $0 } }
         .sheet(isPresented: $showShare) { ShareSheet(items: shareItems) }
     }
 }
@@ -111,6 +127,11 @@ struct PlanMapView: View {
                     ctx.fill(Path(CGRect(x: c.x - 5, y: c.y - 5, width: 10, height: 10)), with: .color(.orange))
                     ctx.draw(Text(id).font(.caption2), at: CGPoint(x: c.x, y: c.y - 12))
                 }
+                if let cp = vm.calibPlanPoint {
+                    let cc = tf.map(cp)
+                    ctx.stroke(Path(ellipseIn: CGRect(x: cc.x - 10, y: cc.y - 10, width: 20, height: 20)),
+                               with: .color(.pink), lineWidth: 3)
+                }
                 for f in vm.findings {
                     let c = tf.map(SIMD2(f.planX, f.planY))
                     ctx.fill(Path(ellipseIn: CGRect(x: c.x - 7, y: c.y - 7, width: 14, height: 14)),
@@ -126,10 +147,29 @@ struct PlanMapView: View {
                 }
             }
             .gesture(SpatialTapGesture().onEnded { t in
-                selectNearest(to: t.location, tf: tf)
+                if vm.calibMode {
+                    pickCalib(at: t.location, tf: tf)
+                } else {
+                    selectNearest(to: t.location, tf: tf)
+                }
             })
         }
     }
+    private func pickCalib(at loc: CGPoint, tf: MapTransform) {
+        var best: SIMD2<Float>? = nil
+        var bestD: CGFloat = 22
+        for e in vm.plan {
+            for p in e.points {
+                let c = tf.map(p)
+                let dx: CGFloat = c.x - loc.x
+                let dy: CGFloat = c.y - loc.y
+                let d: CGFloat = (dx * dx + dy * dy).squareRoot()
+                if d < bestD { bestD = d; best = p }
+            }
+        }
+        vm.calibPlanPoint = best ?? tf.inverse(loc)
+    }
+
     private func selectNearest(to loc: CGPoint, tf: MapTransform) {
         var best: Finding?
         var bestD: CGFloat = 24
@@ -197,4 +237,36 @@ struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
     func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
+}
+
+struct CoordSheet: View {
+    let onSet: (SIMD2<Float>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var xs = ""
+    @State private var ys = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Coordenadas del punto en el plano (como en AutoCAD)") {
+                    TextField("X", text: $xs).keyboardType(.numbersAndPunctuation)
+                    TextField("Y", text: $ys).keyboardType(.numbersAndPunctuation)
+                }
+            }
+            .navigationTitle("Punto de calibración")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Usar") {
+                        let a: String = xs.replacingOccurrences(of: ",", with: ".")
+                        let b: String = ys.replacingOccurrences(of: ",", with: ".")
+                        if let x = Float(a), let y = Float(b) {
+                            onSet(SIMD2<Float>(x, y))
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

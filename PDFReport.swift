@@ -22,6 +22,11 @@ struct MapTransform {
         CGPoint(x: CGFloat(p.x - lo.x) * s + padX,
                 y: height - (CGFloat(p.y - lo.y) * s + padY))
     }
+    func inverse(_ pt: CGPoint) -> SIMD2<Float> {
+        let px: Float = Float((pt.x - padX) / s) + lo.x
+        let py: Float = Float((height - pt.y - padY) / s) + lo.y
+        return SIMD2<Float>(px, py)
+    }
 }
 
 enum PlanStyle {

@@ -6,80 +6,218 @@ struct PlanEntity {
     let points: [SIMD2<Float>]
 }
 
-/// Lector DXF mínimo (ASCII): LINE, LWPOLYLINE, CIRCLE, ARC dentro de ENTITIES.
-/// No expande bloques (INSERT): hacer EXPLODE/BURST en CAD antes de exportar.
+/// Transformación afín 2D: x' = a*x + c*y + tx ; y' = b*x + d*y + ty
+private struct Xf {
+    var a: Float = 1
+    var b: Float = 0
+    var c: Float = 0
+    var d: Float = 1
+    var tx: Float = 0
+    var ty: Float = 0
+
+    func apply(_ p: SIMD2<Float>) -> SIMD2<Float> {
+        let x: Float = a * p.x + c * p.y + tx
+        let y: Float = b * p.x + d * p.y + ty
+        return SIMD2<Float>(x, y)
+    }
+
+    /// Aplica self primero y luego o
+    func then(_ o: Xf) -> Xf {
+        var r = Xf()
+        r.a = o.a * a + o.c * b
+        r.b = o.b * a + o.d * b
+        r.c = o.a * c + o.c * d
+        r.d = o.b * c + o.d * d
+        r.tx = o.a * tx + o.c * ty + o.tx
+        r.ty = o.b * tx + o.d * ty + o.ty
+        return r
+    }
+}
+
+/// Lector DXF ASCII. Soporta: LINE, LWPOLYLINE, POLYLINE/VERTEX, CIRCLE, ARC, SPLINE (aprox.)
+/// y expande bloques (INSERT) hasta 4 niveles. Ignora entidades del espacio papel.
 enum DXFParser {
     typealias Pair = (code: Int, value: String)
 
-    static func parse(_ text: String) -> [PlanEntity] {
-        let lines = text.components(separatedBy: .newlines)
+    private struct Raw {
+        var type: String
+        var g: [Pair]
+    }
+    private struct Block {
+        var base: SIMD2<Float>
+        var raws: [Raw]
+    }
+
+    private static func val(_ g: [Pair], _ c: Int) -> String? {
+        for p in g where p.code == c { return p.value }
+        return nil
+    }
+    private static func num(_ g: [Pair], _ c: Int) -> Float? {
+        if let s = val(g, c) { return Float(s) }
+        return nil
+    }
+
+    static func parse(_ rawText: String) -> [PlanEntity] {
+        let text = rawText.replacingOccurrences(of: "\u{FEFF}", with: "")
+        // Character.isNewline trata "\r\n" como UN solo salto de línea
+        let lines: [String] = text
+            .split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline })
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+
         var pairs: [Pair] = []
         var i = 0
         while i + 1 < lines.count {
-            if let c = Int(lines[i].trimmingCharacters(in: .whitespaces)) {
-                pairs.append((c, lines[i + 1].trimmingCharacters(in: .whitespaces)))
-            }
+            if let c = Int(lines[i]) { pairs.append((c, lines[i + 1])) }
             i += 2
         }
 
-        var out: [PlanEntity] = []
-        var inEntities = false
-        var type = ""
-        var current: [Pair] = []
+        var section = ""
+        var expectSection = false
+        var modelRaws: [Raw] = []
+        var blocks: [String: Block] = [:]
+        var curName: String?
+        var curBlock = Block(base: SIMD2<Float>(0, 0), raws: [])
+        var cur: Raw?
 
-        func flush() {
-            if !type.isEmpty, let e = build(type, current) { out.append(contentsOf: e) }
-            current = []; type = ""
-        }
-
-        for (c, v) in pairs {
-            if c == 0 {
-                flush()
-                if v == "ENDSEC" { inEntities = false }
-                else if v == "EOF" { break }
-                else if v != "SECTION" && inEntities { type = v }
-            } else if c == 2 && v == "ENTITIES" && type.isEmpty {
-                inEntities = true
-            } else if inEntities && !type.isEmpty {
-                current.append((c, v))
+        func finish(_ r: Raw) {
+            if section == "ENTITIES" {
+                modelRaws.append(r)
+            } else if section == "BLOCKS" {
+                if r.type == "BLOCK" {
+                    curName = val(r.g, 2)
+                    let bx: Float = num(r.g, 10) ?? 0
+                    let by: Float = num(r.g, 20) ?? 0
+                    curBlock = Block(base: SIMD2<Float>(bx, by), raws: [])
+                } else if r.type == "ENDBLK" {
+                    if let n = curName { blocks[n] = curBlock }
+                    curName = nil
+                } else if curName != nil {
+                    curBlock.raws.append(r)
+                }
             }
         }
-        flush()
+
+        for p in pairs {
+            if p.code == 0 {
+                if let r = cur { finish(r); cur = nil }
+                if p.value == "SECTION" { expectSection = true }
+                else if p.value == "ENDSEC" { section = "" }
+                else if p.value == "EOF" { break }
+                else { cur = Raw(type: p.value, g: []) }
+            } else if p.code == 2 && expectSection {
+                section = p.value
+                expectSection = false
+            } else if cur != nil {
+                cur!.g.append(p)
+            }
+        }
+        if let r = cur { finish(r) }
+
+        var out: [PlanEntity] = []
+        expand(modelRaws, blocks, Xf(), "0", 0, &out)
         return out
     }
 
-    private static func build(_ type: String, _ g: [Pair]) -> [PlanEntity]? {
-        func f(_ c: Int) -> Float? { g.first { $0.code == c }.flatMap { Float($0.value) } }
-        let layer = g.first { $0.code == 8 }?.value ?? "0"
+    private static func add(_ layer: String, _ pts: [SIMD2<Float>], _ xf: Xf, _ out: inout [PlanEntity]) {
+        if pts.count < 2 { return }
+        var t: [SIMD2<Float>] = []
+        for p in pts { t.append(xf.apply(p)) }
+        out.append(PlanEntity(layer: layer, points: t))
+    }
 
-        switch type {
-        case "LINE":
-            guard let x1 = f(10), let y1 = f(20), let x2 = f(11), let y2 = f(21) else { return nil }
-            return [PlanEntity(layer: layer, points: [SIMD2(x1, y1), SIMD2(x2, y2)])]
+    private static func expand(_ raws: [Raw], _ blocks: [String: Block], _ xf: Xf,
+                               _ parentLayer: String, _ depth: Int, _ out: inout [PlanEntity]) {
+        var i = 0
+        while i < raws.count {
+            let r = raws[i]
+            i += 1
+            if val(r.g, 67) == "1" { continue }          // espacio papel
+            let layerRaw: String = val(r.g, 8) ?? "0"
+            let layer: String = (layerRaw == "0") ? parentLayer : layerRaw
 
-        case "LWPOLYLINE":
-            var pts: [SIMD2<Float>] = []
-            var cx: Float?
-            for (c, v) in g {
-                if c == 10 { cx = Float(v) }
-                else if c == 20, let x = cx, let y = Float(v) { pts.append(SIMD2(x, y)); cx = nil }
+            switch r.type {
+            case "LINE":
+                if let x1 = num(r.g, 10), let y1 = num(r.g, 20), let x2 = num(r.g, 11), let y2 = num(r.g, 21) {
+                    add(layer, [SIMD2<Float>(x1, y1), SIMD2<Float>(x2, y2)], xf, &out)
+                }
+
+            case "LWPOLYLINE":
+                var pts: [SIMD2<Float>] = []
+                var cx: Float? = nil
+                for p in r.g {
+                    if p.code == 10 { cx = Float(p.value) }
+                    else if p.code == 20, let x = cx, let y = Float(p.value) {
+                        pts.append(SIMD2<Float>(x, y))
+                        cx = nil
+                    }
+                }
+                let flag: Int = Int(val(r.g, 70) ?? "0") ?? 0
+                if flag & 1 == 1, let f = pts.first { pts.append(f) }
+                add(layer, pts, xf, &out)
+
+            case "POLYLINE":
+                var pts: [SIMD2<Float>] = []
+                while i < raws.count && raws[i].type != "SEQEND" {
+                    let v = raws[i]
+                    if v.type == "VERTEX", let x = num(v.g, 10), let y = num(v.g, 20) {
+                        pts.append(SIMD2<Float>(x, y))
+                    }
+                    i += 1
+                }
+                i += 1
+                let flag: Int = Int(val(r.g, 70) ?? "0") ?? 0
+                if flag & 1 == 1, let f = pts.first { pts.append(f) }
+                add(layer, pts, xf, &out)
+
+            case "CIRCLE":
+                if let cx = num(r.g, 10), let cy = num(r.g, 20), let rad = num(r.g, 40) {
+                    add(layer, arc(cx, cy, rad, 0, 360, 24), xf, &out)
+                }
+
+            case "ARC":
+                if let cx = num(r.g, 10), let cy = num(r.g, 20), let rad = num(r.g, 40),
+                   let a0 = num(r.g, 50), let a1v = num(r.g, 51) {
+                    var a1: Float = a1v
+                    if a1 <= a0 { a1 += 360 }
+                    add(layer, arc(cx, cy, rad, a0, a1, 16), xf, &out)
+                }
+
+            case "SPLINE":
+                // Usa puntos de ajuste (11/21) si existen; si no, puntos de control (10/20)
+                var fit: [SIMD2<Float>] = []
+                var ctl: [SIMD2<Float>] = []
+                var fx: Float? = nil
+                var kx: Float? = nil
+                for p in r.g {
+                    if p.code == 11 { fx = Float(p.value) }
+                    else if p.code == 21, let x = fx, let y = Float(p.value) { fit.append(SIMD2<Float>(x, y)); fx = nil }
+                    else if p.code == 10 { kx = Float(p.value) }
+                    else if p.code == 20, let x = kx, let y = Float(p.value) { ctl.append(SIMD2<Float>(x, y)); kx = nil }
+                }
+                add(layer, fit.count >= 2 ? fit : ctl, xf, &out)
+
+            case "INSERT":
+                guard depth < 4, let name = val(r.g, 2), let blk = blocks[name] else { break }
+                let ix: Float = num(r.g, 10) ?? 0
+                let iy: Float = num(r.g, 20) ?? 0
+                let sx: Float = num(r.g, 41) ?? 1
+                let sy: Float = num(r.g, 42) ?? 1
+                let rotDeg: Float = num(r.g, 50) ?? 0
+                let rot: Float = rotDeg * Float.pi / 180
+                let cs: Float = cos(rot)
+                let sn: Float = sin(rot)
+                var ins = Xf()
+                ins.a = cs * sx
+                ins.b = sn * sx
+                ins.c = -sn * sy
+                ins.d = cs * sy
+                ins.tx = ix - (ins.a * blk.base.x + ins.c * blk.base.y)
+                ins.ty = iy - (ins.b * blk.base.x + ins.d * blk.base.y)
+                expand(blk.raws, blocks, ins.then(xf), layer, depth + 1, &out)
+
+            default:
+                break
             }
-            let flag = Int(g.first { $0.code == 70 }?.value ?? "0") ?? 0
-            if flag & 1 == 1, let first = pts.first { pts.append(first) }
-            return pts.count >= 2 ? [PlanEntity(layer: layer, points: pts)] : nil
-
-        case "CIRCLE":
-            guard let cx = f(10), let cy = f(20), let r = f(40) else { return nil }
-            return [PlanEntity(layer: layer, points: arc(cx, cy, r, 0, 360, 24))]
-
-        case "ARC":
-            guard let cx = f(10), let cy = f(20), let r = f(40),
-                  let a0 = f(50), var a1 = f(51) else { return nil }
-            if a1 <= a0 { a1 += 360 }
-            return [PlanEntity(layer: layer, points: arc(cx, cy, r, a0, a1, 16))]
-
-        default:
-            return nil
         }
     }
 
